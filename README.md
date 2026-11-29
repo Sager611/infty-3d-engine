@@ -4,9 +4,11 @@ Analytic Rust + WebGPU ray queries: instanced geometry, closest points and heigh
 
 **Live demo:** <https://sager611.github.io/infty-3d-engine/> (needs a WebGPU browser). WASD moves, drag looks, wheel sets speed, F frames, R resets.
 
-| Detail view, zoom to the finest level | Leaf relief | Brick relief on a Goursat surface |
-| --- | --- | --- |
-| ![Zooming from a whole sphere into ever finer grid levels](media/zoom.gif) | ![Orbiting a leaf with displaced veins and serrated edge](media/leaf.gif) | ![Orbiting a brick Goursat surface, then a close-up of its edge](media/bricks.gif) |
+| Detail view, zoom to the limit | 4,096 morphing Goursat surfaces |
+| --- | --- |
+| ![Zooming from a sphere on the floor down to the camera's closest distance](media/zoom.gif) | ![A 16×16×16 cube of Goursat surfaces whose shapes ripple in a wave](media/goursats.gif) |
+| **Leaf relief, to the limit** | **Brick ball, to the pores** |
+| ![Orbiting a standing leaf, then diving into its vein network](media/leaf.gif) | ![Orbiting a brick ball, then diving into the pores of one brick](media/ball.gif) |
 
 ![How one pixel gets its color: rasterization, ray marching, accelerated marching, direct ray query](media/approaches.svg)
 
@@ -30,3 +32,4 @@ Code: [MIT](LICENSE). Textures and relief keep their own licenses (CC0, CC BY 4.
 | 2026-11-27 | Assistant | Created README with demo link and credits | Public repo and demo |
 | 2026-11-27 | User | Licensed code under MIT | Public reuse |
 | 2026-11-29 | User | Added showcase GIFs and a pixel-query diagram | Show the demo at a glance |
+| 2026-11-29 | User | Closer zooms, Goursat crowd, brick ball; paper-style diagram | Show limits and scale |
