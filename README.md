@@ -6,9 +6,9 @@ Analytic Rust + WebGPU ray queries: instanced geometry, closest points and heigh
 
 | Detail view, zoom to the limit | 4,096 morphing Goursat surfaces |
 | --- | --- |
-| ![Zooming from a sphere on the floor down to the camera's closest distance](media/zoom.gif) | ![A 16×16×16 cube of Goursat surfaces whose shapes ripple in a wave](media/goursats.gif) |
+| ![Zooming from a sphere on the floor down to the camera's closest distance](media/zoom.gif) | ![A loose 16×16×16 cloud of Goursat surfaces whose shapes ripple in a wave](media/goursats.gif) |
 | **Leaf relief, to the limit** | **Brick ball, to the pores** |
-| ![Orbiting a standing leaf, then diving into its vein network](media/leaf.gif) | ![Orbiting a brick ball, then diving into the pores of one brick](media/ball.gif) |
+| ![Orbiting a standing leaf, then diving into its vein network](media/leaf.gif) | ![Orbiting a brick ball, then diving head-on into one whole brick's pores](media/ball.gif) |
 
 ![How one pixel gets its color: rasterization, ray marching, accelerated marching, direct ray query](media/approaches.svg)
 
@@ -33,3 +33,4 @@ Code: [MIT](LICENSE). Textures and relief keep their own licenses (CC0, CC BY 4.
 | 2026-11-27 | User | Licensed code under MIT | Public reuse |
 | 2026-11-29 | User | Added showcase GIFs and a pixel-query diagram | Show the demo at a glance |
 | 2026-11-29 | User | Closer zooms, Goursat crowd, brick ball; paper-style diagram | Show limits and scale |
+| 2026-11-29 | User | Head-on brick, spaced Goursats, zoom-ins end at the limit | Realistic close-ups |
