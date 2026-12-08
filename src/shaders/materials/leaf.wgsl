@@ -24,6 +24,9 @@ fn leaf_level(input:vec3f,index:u32,material:u32,p:vec2f,size:f32,footprint:f32)
 }
 fn leaf_material(material:u32,uv:vec2f,normal:vec3f,size:f32,footprint:f32)->MaterialSurface {
   let p=leaf_uv_unit(uv);var color=vec3f(0.5);let spec=material_spec(material);
-  // @leaf-levels
+  let first=material_first(material);
+  for(var order=0u;order<MATERIAL_ORDERS;order++){
+    color=leaf_level(color,first+order,material,p,size,footprint);
+  }
   return MaterialSurface(clamp(color,vec3f(0.004),vec3f(0.98)),normal,spec.roughness,spec.metallic,1.0,0.0);
 }

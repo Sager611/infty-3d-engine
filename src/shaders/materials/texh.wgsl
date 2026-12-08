@@ -25,9 +25,11 @@ fn texh_delta(foot:SurfacePoint,context:TexhContext)->vec3f {
 fn texh_sample(level:MaterialLevel,foot:SurfacePoint,context:TexhContext,lod:f32,walls:bool)->vec4f {
   let coords=material_coords(level,texh_delta(foot,context));
   let weights=material_weights(foot.n);let t=context.along*512.0/level.surface.x;var value=vec4f(0.0);
-  if(weights.x>0.0){value+=weights.x*texh_project(level,coords.uv.yz,coords.cells.yz,t.yz,lod,walls);}
-  if(weights.y>0.0){value+=weights.y*texh_project(level,coords.uv.xz,coords.cells.xz,t.xz,lod,walls);}
-  if(weights.z>0.0){value+=weights.z*texh_project(level,coords.uv.xy,coords.cells.xy,t.xy,lod,walls);}
+  for(var axis=0u;axis<3u;axis++){
+    let w=weights[axis];if(!(w>0.0)){continue;}
+    let a=material_axes(axis);
+    value+=w*texh_project(level,vec2f(coords.uv[a.x],coords.uv[a.y]),vec2f(coords.cells[a.x],coords.cells[a.y]),vec2f(t[a.x],t[a.y]),lod,walls);
+  }
   return vec4f(clamp(value.x,0.0,1.0),value.yzw);
 }
 // Alpha, reach ahead and behind, and the nearer wall's ramp stretch.
@@ -62,7 +64,10 @@ fn texh_walls(sum:TexhLevel,foot:SurfacePoint,bottom:SurfacePoint,context:TexhCo
   let level=material_levels[sum.index];let material=u32(context.object.params.w);
   let lod=material_lod(context.footprint,level.surface.x);let gain=level.surface.y*material_visible(lod);
   let datum=select(level.mean.a,1.0,(level.identity.z&1u&(MATERIAL_CARVE>>material))!=0u);
-  let near=texh_sample(level,foot,context,lod,true);let far=texh_sample(level,bottom,context,lod,true);
+  let points=array(foot,bottom);
+  var samples:array<vec4f,2>;
+  for(var i=0u;i<2u;i++){samples[i]=texh_sample(level,points[i],context,lod,true);}
+  let near=samples[0];let far=samples[1];
   let edge=f32(level.identity.z>>24u)/255.0;let bevel=near.w*f32((level.identity.z>>2u)&63u)/8.0*level.surface.x/512.0;// half ramp width
   return TexhLevel(sum.height,0.0,0.0,near.y,near.z,far.z,far.y,(near.x-datum)*gain,(far.x-datum)*gain,(level.border.a-datum)*gain,bevel,near.x>=edge,far.x>=edge,true,sum.index);
 }
@@ -72,7 +77,10 @@ fn texh_height(foot:SurfacePoint,bottom:SurfacePoint,context:TexhContext,typical
     if(!typical){sum.height=context.coarse+hf_render_details(leaf_uv_unit(foot.uv),context.span);}
     return sum;
   }
-  // @texh-levels
+  let first=material_first(u32(context.object.params.w));
+  for(var order=0u;order<MATERIAL_ORDERS;order++){
+    sum=texh_merge(sum,texh_level(first+order,foot,context,typical));
+  }
   if(!typical&&sum.structural){sum=texh_walls(sum,foot,bottom,context);}
   let size=context.object.position_size.w;
   sum.height/=size;sum.deepest/=size;sum.highest/=size;sum.ahead/=size;sum.back/=size;sum.behind/=size;sum.onward/=size;sum.near/=size;sum.far/=size;sum.groove/=size;sum.bevel/=size;
@@ -237,16 +245,23 @@ fn material_texh_depth(base:SceneSample,d:vec3f,object:SceneObject,origin_delta:
   // Direct walls, at most 5 lookups: heights at q (ray at the typical plane); for the largest-step level also its
   // contour distance ahead of q, its height and contour distance behind the deepest point, and both where the ray
   // lands. Others stay at q.
-  let carrier=geometry_surface(base.local,base,object);let shell=texh_height(carrier,carrier,context,true);
-  // A gap passing above the highest visible relief cannot meet it: no lookups (the candidate rule's rise is looser).
-  if(gap&&ray.g>=relief*shell.highest){return base;}
-  context.along=material_unit(ray.ld-carrier.n*dot(ray.ld,carrier.n),vec3f(0.0));
-  // A chord above the deepest plane descends only to its lowest point: relief below it is never met.
-  let v=select(0.0,texh_vertex(ray),ray.k>0.0);
-  let lowest=texh_lowest(ray);var descent=shell;descent.deepest=max(shell.deepest,lowest);
-  let tq=texh_ray_at(ray,shell.height);let tb=texh_ray_at(ray,descent.deepest);
-  let q=geometry_surface(fma(vec3f(tq),ray.ld,ray.anchor),base,object);let bottom=geometry_surface(fma(vec3f(tb),ray.ld,ray.anchor),base,object);
-  let s=texh_height(q,bottom,context,false);let reach=length(bottom.p-q.p);
+  let carrier=geometry_surface(base.local,base,object);
+  let v=select(0.0,texh_vertex(ray),ray.k>0.0);let lowest=texh_lowest(ray);
+  var shell:TexhLevel;var descent:TexhLevel;var s:TexhLevel;
+  var q=carrier;var bottom=carrier;var tq=0.0;var tb=0.0;
+  // The typical plane sets the foot and deepest reachable point for the actual height lookup.
+  for(var stage=0u;stage<2u;stage++){
+    let h=texh_height(q,bottom,context,stage==0u);
+    if(stage==1u){s=h;break;}
+    shell=h;
+    if(gap&&ray.g>=relief*shell.highest){return base;}
+    context.along=material_unit(ray.ld-carrier.n*dot(ray.ld,carrier.n),vec3f(0.0));
+    descent=shell;descent.deepest=max(shell.deepest,lowest);
+    tq=texh_ray_at(ray,shell.height);tb=texh_ray_at(ray,descent.deepest);
+    q=geometry_surface(fma(vec3f(tq),ray.ld,ray.anchor),base,object);
+    bottom=geometry_surface(fma(vec3f(tb),ray.ld,ray.anchor),base,object);
+  }
+  let reach=length(bottom.p-q.p);
   var w=s;
   // From a groove toward a top, the far wall is the nearer of the runs from q and from bottom (capped or oblique runs).
   // Out of reach, walls past the lowest point lie on the rising side, met below; the descent never meets them.
@@ -307,10 +322,14 @@ fn material_texh(base:SceneSample,d:vec3f,object:SceneObject,origin_delta:vec3f,
   return sample;
 }
 fn texh_surface(sample:SceneSample,base:SceneSample,d:vec3f,object:SceneObject,origin_delta:vec3f,pixel_span:f32)->MaterialSurface {
+  return texh_view_surface(sample,base,d,object,origin_delta,pixel_span,true);
+}
+fn texh_view_surface(sample:SceneSample,base:SceneSample,d:vec3f,object:SceneObject,origin_delta:vec3f,pixel_span:f32,material_view:bool)->MaterialSurface {
   let context=texh_shading_context(sample,base,d,object,origin_delta,pixel_span);
   let foot=geometry_surface(sample.local,base,object);
   if(material_field(object.params.w)){
     let n=scene_world_vector(object,texh_normal(sample.local,foot,context));
+    if(!material_view){var surface:MaterialSurface;surface.normal=n;return surface;}
     return leaf_material(u32(object.params.w),sample.query.uv,surface_normal(n,base.query.n,d,sample.kind),object.position_size.w,context.footprint);
   }
   var material=layered_material(u32(object.params.w),texh_delta(foot,context),foot.n,context.footprint);

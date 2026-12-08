@@ -34,10 +34,16 @@ function fakeGpu(fail: boolean): { calls: string[]; gpu: CompileGpu } {
 	};
 }
 
-test("prewarm compiles the draw pipeline asynchronously and always frees its device", async () => {
+test("prewarm compiles all render stages asynchronously and always frees its device", async () => {
 	const compiled = fakeGpu(false);
 	const failed = fakeGpu(true);
-	const expected = ["module:wgsl", "pipeline:auto:draw", "destroy"];
+	const expected = [
+		"module:wgsl",
+		"pipeline:auto:trace",
+		"pipeline:auto:shade",
+		"pipeline:auto:draw",
+		"destroy",
+	];
 	expect(await prewarm(compiled.gpu, "wgsl")).toBe(true);
 	expect(await prewarm(failed.gpu, "wgsl")).toBe(false);
 	expect(compiled.calls).toEqual(expected);

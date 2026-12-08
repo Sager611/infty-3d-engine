@@ -372,7 +372,7 @@ fn leaf_height_orders_wait_for_visible_bounded_amplitude() -> TestResult {
     clippy::wildcard_enum_match_arm,
     reason = "only nesting and calls matter among naga's many statement kinds"
 )]
-fn displacement_and_shading_are_direct_loop_free_and_nonrecursive() -> TestResult {
+fn displacement_and_shading_do_not_iterate_the_ray_or_recurse() -> TestResult {
     let module = naga::front::wgsl::parse_str(&crate::shader::source())?;
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
@@ -413,12 +413,33 @@ fn displacement_and_shading_are_direct_loop_free_and_nonrecursive() -> TestResul
             "candidate shades before nearest-hit selection: {:?}",
             function.name
         );
+        // Fixed passes over sample taps, projections, or material levels are not a ray search.
+        let sampling = matches!(
+            function.name.as_deref(),
+            Some(
+                "material_tile"
+                    | "material_layer"
+                    | "material_layers"
+                    | "leaf_material"
+                    | "texh_sample"
+                    | "texh_walls"
+                    | "texh_height"
+                    | "material_texh_depth"
+            )
+        );
+        let mut loops = 0;
         let mut blocks = vec![&function.body];
         while let Some(block) = blocks.pop() {
             for statement in block {
                 match statement {
+                    naga::Statement::Loop {
+                        body, continuing, ..
+                    } if sampling && loops == 0 => {
+                        loops += 1;
+                        blocks.extend([body, continuing]);
+                    }
                     naga::Statement::Loop { .. } => {
-                        return Err(format!("loop in {:?}", function.name).into());
+                        return Err(format!("unexpected loop in {:?}", function.name).into());
                     }
                     naga::Statement::Block(body) => blocks.push(body),
                     naga::Statement::If { accept, reject, .. } => blocks.extend([accept, reject]),
@@ -437,11 +458,30 @@ fn displacement_and_shading_are_direct_loop_free_and_nonrecursive() -> TestResul
 }
 
 #[test]
-fn render_keeps_the_exact_live_host_binding_contract() -> TestResult {
-    assert_eq!(
-        used_bindings("draw")?,
-        std::collections::BTreeSet::from([0, 1, 5, 6, 7, 8, 9, 10, 11])
-    );
+fn render_stages_keep_the_live_host_binding_contract() -> TestResult {
+    let module = naga::front::wgsl::parse_str(&crate::shader::source())?;
+    let stride = module.types.iter().find_map(|(_, ty)| {
+        if ty.name.as_deref() == Some("DrawPixel")
+            && let naga::TypeInner::Struct { span, .. } = ty.inner
+        {
+            return Some(span);
+        }
+        None
+    });
+    assert_eq!(stride, Some(crate::shader::DRAW_PIXEL_BYTES));
+    for (entry, bindings) in crate::shader::DRAW_STAGES {
+        assert_eq!(
+            used_bindings(entry)?,
+            bindings.iter().copied().collect(),
+            "{entry}"
+        );
+        assert!(
+            module
+                .entry_points
+                .iter()
+                .any(|stage| { stage.name == entry && stage.workgroup_size == [8, 8, 1] })
+        );
+    }
     Ok(())
 }
 

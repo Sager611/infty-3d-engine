@@ -123,12 +123,14 @@ fn material_tile(uv: vec2f, origin: vec2f, level: MaterialLevel, lod: f32, norma
   let support=surface_slope_step(exp2(lod)/edge,normal_filter*sqrt(2.0)*level.surface.y/(255.0*level.surface.x));
   let gradient_lod=select(lod,max(lod,min(9.0,log2(support*edge))),normal_filter>0.0);
   let step=exp2(gradient_lod)/edge;
-  let center=material_value(uv,origin,level,lod);
-  let right=material_value(uv+vec2f(step,0.0),origin,level,gradient_lod).a;
-  let left=material_value(uv-vec2f(step,0.0),origin,level,gradient_lod).a;
-  let up=material_value(uv+vec2f(0.0,step),origin,level,gradient_lod).a;
-  let down=material_value(uv-vec2f(0.0,step),origin,level,gradient_lod).a;
-  return MaterialTile(center.rgb,vec2f(right-left,up-down)/(2.0*step),center.a);
+  let dx=vec2f(step,0.0);let dy=vec2f(0.0,step);
+  let points=array(uv,uv+dx,uv-dx,uv+dy,uv-dy);
+  var samples:array<vec4f,5>;
+  for(var i=0u;i<5u;i++){
+    samples[i]=material_value(points[i],origin,level,select(gradient_lod,lod,i==0u));
+  }
+  let center=samples[0];
+  return MaterialTile(center.rgb,vec2f(samples[1].a-samples[2].a,samples[3].a-samples[4].a)/(2.0*step),center.a);
 }
 struct MaterialCoords {uv:vec3f,cells:vec3f};
 fn material_coords(level:MaterialLevel,delta:vec3f)->MaterialCoords {
@@ -154,6 +156,8 @@ fn material_spec(material:u32)->MaterialSpec {
 }
 // Generated from material data: relief carved below the carrier; relief, coverage and colour from the surface heightfield.
 const MATERIAL_CARVE=0u;
+const MATERIAL_ORDERS=0u;
+fn material_axes(axis:u32)->vec2u {return vec2u(select(0u,1u,axis==0u),select(2u,1u,axis==2u));}
 fn material_field(material:f32)->bool {return false/*@material-field*/;}
 fn material_first(material:u32)->u32 {return 0u/*@material-first*/;}
 struct MaterialLayers {base:vec3f,modulation:vec3f,gradient:vec3f,variance:f32,occlusion:f32};
@@ -168,17 +172,13 @@ fn material_layer(input:MaterialLayers,index:u32,material:u32,delta:vec3f,weight
   if(!base_order&&visible==0.0){return state;}
   let coords=material_coords(level,delta);let p=coords.uv;let cells=coords.cells;
   var color=vec3f(0.0);var height=0.0;var slope=vec3f(0.0);
-  if(weights.x>0.0){
-    let q=material_tile(p.yz,cells.yz,level,lod,normal_filter);
-    color+=q.color*weights.x;height+=q.height*weights.x;slope+=vec3f(0.0,q.gradient)*weights.x;
-  }
-  if(weights.y>0.0){
-    let q=material_tile(p.xz,cells.xz,level,lod,normal_filter);
-    color+=q.color*weights.y;height+=q.height*weights.y;slope+=vec3f(q.gradient.x,0.0,q.gradient.y)*weights.y;
-  }
-  if(weights.z>0.0){
-    let q=material_tile(p.xy,cells.xy,level,lod,normal_filter);
-    color+=q.color*weights.z;height+=q.height*weights.z;slope+=vec3f(q.gradient,0.0)*weights.z;
+  // One sampling site avoids multiplying the full texture helper graph per axis.
+  for(var axis=0u;axis<3u;axis++){
+    let w=weights[axis];if(!(w>0.0)){continue;}
+    let a=material_axes(axis);
+    let q=material_tile(vec2f(p[a.x],p[a.y]),vec2f(cells[a.x],cells[a.y]),level,lod,normal_filter);
+    var gradient=vec3f(0.0);gradient[a.x]=q.gradient.x;gradient[a.y]=q.gradient.y;
+    color+=q.color*w;height+=q.height*w;slope+=gradient*w;
   }
   if(base_order){state.base=color;}
   else{state.modulation*=mix(vec3f(1.0),color/max(level.mean.rgb,vec3f(1.0/255.0)),level.surface.z*visible);}
@@ -189,7 +189,10 @@ fn material_layer(input:MaterialLayers,index:u32,material:u32,delta:vec3f,weight
 fn material_layers(material:u32,delta:vec3f,n:vec3f,footprint:f32,normal_filter:f32)->MaterialLayers {
   let weights=material_weights(n);let roughness=material_spec(material).roughness;
   var state=MaterialLayers(vec3f(0.5),vec3f(1.0),vec3f(0.0),roughness*roughness,1.0);
-  // @material-levels
+  let first=material_first(material);
+  for(var order=0u;order<MATERIAL_ORDERS;order++){
+    state=material_layer(state,first+order,material,delta,weights,footprint,normal_filter);
+  }
   return state;
 }
 fn layered_material(material:u32,delta:vec3f,normal:vec3f,footprint:f32)->MaterialSurface {

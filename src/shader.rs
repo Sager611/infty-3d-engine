@@ -1,3 +1,12 @@
+#[cfg(any(target_arch = "wasm32", test))]
+pub const DRAW_PIXEL_BYTES: u32 = 272;
+#[cfg(any(target_arch = "wasm32", test))]
+pub const DRAW_STAGES: [(&str, &[u32]); 3] = [
+    ("trace", &[1, 5, 6, 7, 8, 9]),
+    ("shade", &[1, 5, 6, 7, 8, 9, 10, 11]),
+    ("draw", &[0, 1, 5, 9]),
+];
+
 const SOURCE: &str = concat!(
     include_str!("shaders/types.wgsl"),
     '\n',
@@ -64,23 +73,6 @@ pub fn source_for(levels: &[crate::material::Level], orders: usize) -> String {
         };
         longest = longest.max(run);
     }
-    let mut height = String::from("let first=material_first(u32(context.object.params.w));\n");
-    let mut material = String::from("let first=material_first(material);\n");
-    let mut leaf = material.clone();
-    for k in 0..longest {
-        let _ = writeln!(
-            height,
-            "sum=texh_merge(sum,texh_level(first+{k}u,foot,context,typical));"
-        );
-        let _ = writeln!(
-            material,
-            "state=material_layer(state,first+{k}u,material,delta,weights,footprint,normal_filter);"
-        );
-        let _ = writeln!(
-            leaf,
-            "color=leaf_level(color,first+{k}u,material,p,size,footprint);"
-        );
-    }
     let (mut specs, mut carve, mut field) = (String::new(), 0_u32, String::from("false"));
     for m in crate::material::Material::ALL {
         let s = m.spec();
@@ -109,9 +101,10 @@ pub fn source_for(levels: &[crate::material::Level], orders: usize) -> String {
         .replace("MATERIAL_CARVE=0u", &format!("MATERIAL_CARVE={carve}u"))
         .replace("false/*@material-field*/", &field)
         .replace("0u/*@material-first*/", &first)
-        .replace("// @texh-levels", &height)
-        .replace("// @material-levels", &material)
-        .replace("// @leaf-levels", &leaf)
+        .replace(
+            "const MATERIAL_ORDERS=0u;",
+            &format!("const MATERIAL_ORDERS={longest}u;"),
+        )
         .replace("// @geometry-api", &crate::geometry::api::wgsl());
     field_orders(&source, orders)
 }

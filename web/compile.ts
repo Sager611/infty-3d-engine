@@ -15,7 +15,9 @@ type CompileLocks = Readonly<{
 	request<T>(name: string, task: () => Promise<T>): Promise<T>;
 }>;
 
-// True when the draw pipeline compiled; failures only cost the cache warm-up.
+const DRAW_STAGES = ["trace", "shade", "draw"] as const;
+
+// True when all stages compiled; failures only cost the cache warm-up.
 async function prewarm(
 	gpu: CompileGpu | undefined,
 	code: string,
@@ -25,14 +27,16 @@ async function prewarm(
 		return false;
 	}
 	try {
-		await device.createComputePipelineAsync({
-			layout: "auto",
-			compute: {
-				module: device.createShaderModule({ code }),
-				entryPoint: "draw",
-			},
-		});
-		return true;
+		const module = device.createShaderModule({ code });
+		const results = await Promise.allSettled(
+			DRAW_STAGES.map(async (entryPoint) =>
+				device.createComputePipelineAsync({
+					layout: "auto",
+					compute: { module, entryPoint },
+				}),
+			),
+		);
+		return results.every((result) => result.status === "fulfilled");
 	} catch {
 		return false;
 	} finally {

@@ -11,10 +11,13 @@ use crate::device_state::DeviceState;
 use crate::material::gpu::resources::{Demand, Resources};
 use crate::scene::packed::{Record, pack_prepared};
 use crate::scene::parse_camera;
+use crate::shader::{DRAW_PIXEL_BYTES, DRAW_STAGES};
 use crate::upload::Upload;
 
 const MAX_WIDTH: u16 = 1_440;
 const MAX_HEIGHT: u16 = 1_000;
+const TILE_ROWS: u32 = 32;
+type Stages<T> = [T; DRAW_STAGES.len()];
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -37,14 +40,15 @@ pub struct Renderer {
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    compute_pipeline: wgpu::ComputePipeline,
+    compute_pipelines: Stages<wgpu::ComputePipeline>,
     present_pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
     objects: wgpu::Buffer,
     upload: Upload,
     output: wgpu::Texture,
     resources: Resources,
-    compute_bind_group: wgpu::BindGroup,
+    compute_bind_groups: Stages<wgpu::BindGroup>,
+    tile_bind_groups: Vec<Stages<wgpu::BindGroup>>,
     present_bind_group: wgpu::BindGroup,
     width: u16,
     height: u16,
@@ -66,15 +70,16 @@ impl Renderer {
         let state = DeviceState::default();
         let lost = state.clone();
         device.set_device_lost_callback(move |_, _| lost.lose());
-        let (compute_pipeline, present_pipeline) = create_pipelines(&device, config.format).await?;
+        let (compute_pipelines, present_pipeline) =
+            create_pipelines(&device, config.format).await?;
         state.check().map_err(js_error)?;
         let uniform = create_uniform(&device, width, height);
         let objects = create_objects_buffer(&device, std::mem::size_of::<Record>() as u64);
         let output = create_output(&device, width, height);
         let resources = Resources::empty(&device);
-        let (compute_bind_group, present_bind_group) = create_bind_groups(
+        let (compute_bind_groups, present_bind_group) = create_bind_groups(
             &device,
-            &compute_pipeline,
+            &compute_pipelines,
             &present_pipeline,
             &output,
             &uniform,
@@ -82,20 +87,24 @@ impl Renderer {
             &resources,
         );
 
+        let tile_bind_groups =
+            create_tile_bind_groups(&device, &queue, &compute_pipelines, width, height);
+
         Ok(Self {
             state,
             device,
             queue,
             surface,
             config,
-            compute_pipeline,
+            compute_pipelines,
             present_pipeline,
             uniform,
             objects,
             upload: Upload::default(),
             output,
             resources,
-            compute_bind_group,
+            compute_bind_groups,
+            tile_bind_groups,
             present_bind_group,
             width,
             height,
@@ -123,14 +132,13 @@ impl Renderer {
         self.config.height = u32::from(height);
         self.surface.configure(&self.device, &self.config);
         self.output = create_output(&self.device, width, height);
-        (self.compute_bind_group, self.present_bind_group) = create_bind_groups(
+        self.refresh_bind_groups();
+        self.tile_bind_groups = create_tile_bind_groups(
             &self.device,
-            &self.compute_pipeline,
-            &self.present_pipeline,
-            &self.output,
-            &self.uniform,
-            &self.objects,
-            &self.resources,
+            &self.queue,
+            &self.compute_pipelines,
+            width,
+            height,
         );
         Ok(())
     }
@@ -178,15 +186,7 @@ impl Renderer {
             )
             .map_err(js_error)?
         {
-            (self.compute_bind_group, self.present_bind_group) = create_bind_groups(
-                &self.device,
-                &self.compute_pipeline,
-                &self.present_pipeline,
-                &self.output,
-                &self.uniform,
-                &self.objects,
-                &self.resources,
-            );
+            self.refresh_bind_groups();
         }
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));
@@ -205,13 +205,21 @@ impl Renderer {
                 label: Some("draw"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.compute_pipeline);
-            pass.set_bind_group(0, &self.compute_bind_group, &[]);
-            pass.dispatch_workgroups(
-                u32::from(self.width).div_ceil(8),
-                u32::from(self.height).div_ceil(8),
-                1,
-            );
+            let x = u32::from(self.width).div_ceil(8);
+            let y = u32::from(self.height).min(TILE_ROWS).div_ceil(8);
+            for tile in &self.tile_bind_groups {
+                for ((pipeline, scene), bindings) in self
+                    .compute_pipelines
+                    .iter()
+                    .zip(&self.compute_bind_groups)
+                    .zip(tile)
+                {
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, scene, &[]);
+                    pass.set_bind_group(1, bindings, &[]);
+                    pass.dispatch_workgroups(x, y, 1);
+                }
+            }
         }
         {
             let attachments = [Some(wgpu::RenderPassColorAttachment {
@@ -241,6 +249,20 @@ impl Renderer {
     }
 }
 
+impl Renderer {
+    fn refresh_bind_groups(&mut self) {
+        (self.compute_bind_groups, self.present_bind_group) = create_bind_groups(
+            &self.device,
+            &self.compute_pipelines,
+            &self.present_pipeline,
+            &self.output,
+            &self.uniform,
+            &self.objects,
+            &self.resources,
+        );
+    }
+}
+
 fn upload_scene(
     renderer: &mut Renderer,
     scene: &PreparedScene,
@@ -255,15 +277,7 @@ fn upload_scene(
     if bytes.len() as u64 > renderer.objects.size() {
         renderer.objects =
             create_objects_buffer(&renderer.device, (bytes.len() as u64).next_power_of_two());
-        (renderer.compute_bind_group, renderer.present_bind_group) = create_bind_groups(
-            &renderer.device,
-            &renderer.compute_pipeline,
-            &renderer.present_pipeline,
-            &renderer.output,
-            &renderer.uniform,
-            &renderer.objects,
-            &renderer.resources,
-        );
+        renderer.refresh_bind_groups();
     }
     renderer.queue.write_buffer(&renderer.objects, 0, bytes);
     renderer.upload.commit(&scene.identity, selected, ids);
@@ -367,19 +381,21 @@ async fn create_surface(
 async fn create_pipelines(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
-) -> Result<(wgpu::ComputePipeline, wgpu::RenderPipeline), JsValue> {
+) -> Result<(Stages<wgpu::ComputePipeline>, wgpu::RenderPipeline), JsValue> {
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("scene shader"),
         source: wgpu::ShaderSource::Wgsl(crate::shader::source().into()),
     });
-    let compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("draw"),
-        layout: None,
-        module: &shader,
-        entry_point: Some("draw"),
-        compilation_options: wgpu::PipelineCompilationOptions::default(),
-        cache: None,
+    let compute_pipelines = DRAW_STAGES.map(|(entry, _)| {
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry),
+            layout: None,
+            module: &shader,
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        })
     });
     let targets = [Some(wgpu::ColorTargetState {
         format,
@@ -410,7 +426,7 @@ async fn create_pipelines(
     if let Some(error) = validation.pop().await {
         return Err(js_error(error.to_string()));
     }
-    Ok((compute_pipeline, present_pipeline))
+    Ok((compute_pipelines, present_pipeline))
 }
 
 fn create_uniform(device: &wgpu::Device, width: u16, height: u16) -> wgpu::Buffer {
@@ -466,13 +482,13 @@ fn create_output(device: &wgpu::Device, width: u16, height: u16) -> wgpu::Textur
 
 fn create_bind_groups(
     device: &wgpu::Device,
-    compute_pipeline: &wgpu::ComputePipeline,
+    compute_pipelines: &Stages<wgpu::ComputePipeline>,
     present_pipeline: &wgpu::RenderPipeline,
     output: &wgpu::Texture,
     uniform: &wgpu::Buffer,
     objects: &wgpu::Buffer,
     resources: &Resources,
-) -> (wgpu::BindGroup, wgpu::BindGroup) {
+) -> (Stages<wgpu::BindGroup>, wgpu::BindGroup) {
     let output_view = output.create_view(&wgpu::TextureViewDescriptor::default());
     let material_view = resources.tiles.view();
     let mut entries = vec![
@@ -494,10 +510,18 @@ fn create_bind_groups(
         resource: resources.heights.buffer.as_entire_binding(),
     });
     entries.extend(resources.tiles.bindings(&material_view));
-    let compute_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("draw bindings"),
-        layout: &compute_pipeline.get_bind_group_layout(0),
-        entries: &entries,
+    let compute_bind_groups = std::array::from_fn(|i| {
+        let (label, used) = DRAW_STAGES[i];
+        let entries: Vec<_> = entries
+            .iter()
+            .filter(|entry| used.contains(&entry.binding))
+            .cloned()
+            .collect();
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &compute_pipelines[i].get_bind_group_layout(0),
+            entries: &entries,
+        })
     });
     let present_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("present bindings"),
@@ -507,7 +531,61 @@ fn create_bind_groups(
             resource: wgpu::BindingResource::TextureView(&output_view),
         }],
     });
-    (compute_bind_group, present_bind_group)
+    (compute_bind_groups, present_bind_group)
+}
+
+fn create_tile_bind_groups(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    pipelines: &Stages<wgpu::ComputePipeline>,
+    width: u16,
+    height: u16,
+) -> Vec<Stages<wgpu::BindGroup>> {
+    let scratch = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("draw working tile"),
+        size: u64::from(width)
+            * u64::from(u32::from(height).min(TILE_ROWS))
+            * u64::from(DRAW_PIXEL_BYTES),
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    let tiles = u32::from(height).div_ceil(TILE_ROWS);
+    let alignment = u64::from(device.limits().min_uniform_buffer_offset_alignment).max(16);
+    let rows = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("draw tile rows"),
+        size: alignment * u64::from(tiles),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let layouts = pipelines
+        .each_ref()
+        .map(|pipeline| pipeline.get_bind_group_layout(1));
+    (0..tiles)
+        .map(|i| {
+            let offset = u64::from(i) * alignment;
+            queue.write_buffer(&rows, offset, bytemuck::bytes_of(&[i * TILE_ROWS, 0, 0, 0]));
+            std::array::from_fn(|stage| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("draw tile"),
+                    layout: &layouts[stage],
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: scratch.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &rows,
+                                offset,
+                                size: wgpu::BufferSize::new(16),
+                            }),
+                        },
+                    ],
+                })
+            })
+        })
+        .collect()
 }
 
 fn acquire_frame(
